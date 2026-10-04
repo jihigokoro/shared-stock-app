@@ -26,7 +26,7 @@
 <div class="refresh-row">
   <button id="refresh-btn">株価を更新</button>
   <span id="refresh-status" class="muted">
-    {% if latest_update %}最終更新 {{ latest_update.strftime('%Y-%m-%d %H:%M') }}{% else %}起動時に自動更新{% endif %}
+    {% if latest_update %}最終更新 {{ latest_update|jst }}{% else %}起動時に自動更新{% endif %}
   </span>
 </div>
 
@@ -41,8 +41,8 @@
       {% set day = ((h.last_price or 0) - (h.prev_close or h.last_price or 0)) * h.shares %}
       <article class="holding">
         <div class="row">
-          <div>
-            <strong>{{ h.company_name or h.ticker }}</strong>
+          <div class="holding-title">
+            <strong class="company-name">{{ h.company_name or h.ticker }}</strong>
             <div class="muted">{{ h.ticker }} / {{ '%g'|format(h.shares) }}株</div>
           </div>
           <div class="price">¥{{ '{:,.0f}'.format(h.last_price or 0) }}</div>
@@ -54,7 +54,7 @@
           <div><span>前日比</span><b class="{{ 'plus' if day >= 0 else 'minus' }}">{{ '+' if day >= 0 else '' }}¥{{ '{:,.0f}'.format(day) }}</b></div>
         </div>
         <div class="footer-row">
-          <small class="muted">更新: {{ h.updated_at.strftime('%Y-%m-%d %H:%M') if h.updated_at else '未取得' }}</small>
+          <small class="muted">更新: {{ h.updated_at|jst }}</small>
           <button class="danger" onclick="deleteHolding({{ h.id }})">削除</button>
         </div>
       </article>

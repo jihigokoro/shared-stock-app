@@ -1,9 +1,9 @@
 import os
 from datetime import datetime, timezone
-from functools import wraps
+from zoneinfo import ZoneInfo
 
 import yfinance as yf
-from flask import Flask, abort, jsonify, make_response, redirect, render_template, request, url_for
+from flask import Flask, abort, jsonify, redirect, render_template, request, url_for
 from flask_sqlalchemy import SQLAlchemy
 
 app = Flask(__name__)
@@ -27,6 +27,7 @@ db = SQLAlchemy(app)
 
 SHARE_KEY = os.getenv("SHARE_KEY", "").strip()
 COOKIE_NAME = "shared_stocks_access"
+TOKYO = ZoneInfo("Asia/Tokyo")
 
 
 class Holding(db.Model):
@@ -54,50 +55,89 @@ def normalize_ticker(ticker: str) -> str:
     return t
 
 
+def market_is_open_jst(now_jst: datetime) -> bool:
+    """東証の通常取引時間かを判定。祝日は1分足が空になるので日足へフォールバック。"""
+    if now_jst.weekday() >= 5:
+        return False
+    minutes = now_jst.hour * 60 + now_jst.minute
+    morning = 9 * 60 <= minutes < 11 * 60 + 30
+    afternoon = 12 * 60 + 30 <= minutes < 15 * 60 + 30
+    return morning or afternoon
+
+
+def fetch_company_name(tk, symbol: str):
+    """会社名はquote metadata→Yahoo検索の順で補完。"""
+    try:
+        info = tk.get_info()
+        if info:
+            name = info.get("shortName") or info.get("longName") or info.get("displayName")
+            if name:
+                return str(name)
+    except Exception:
+        pass
+
+    try:
+        search = yf.Search(symbol, max_results=8, news_count=0)
+        for q in getattr(search, "quotes", []) or []:
+            if str(q.get("symbol", "")).upper() == symbol.upper():
+                name = q.get("shortname") or q.get("longname") or q.get("name")
+                if name:
+                    return str(name)
+    except Exception:
+        pass
+
+    return None
+
+
 def fetch_quote(ticker: str):
     symbol = normalize_ticker(ticker)
     tk = yf.Ticker(symbol)
+    now_jst = datetime.now(TOKYO)
+
     last_price = None
     prev_close = None
 
+    # 終値と前日終値は日足を正とする。
     try:
-        fi = tk.fast_info
-        if fi:
-            lp = fi.get("last_price")
-            pc = fi.get("previous_close")
+        daily = tk.history(period="10d", interval="1d", auto_adjust=False)
+        closes = daily["Close"].dropna().tolist() if not daily.empty else []
+        if closes:
+            last_price = float(closes[-1])
+            if len(closes) >= 2:
+                prev_close = float(closes[-2])
+            else:
+                prev_close = float(closes[-1])
+    except Exception:
+        pass
+
+    # 取引時間中だけ1分足の最新値で現在値を上書きする。
+    if market_is_open_jst(now_jst):
+        try:
+            intraday = tk.history(period="1d", interval="1m", auto_adjust=False, prepost=False)
+            if not intraday.empty:
+                close_series = intraday["Close"].dropna()
+                if not close_series.empty:
+                    last_price = float(close_series.iloc[-1])
+        except Exception:
+            pass
+
+    # 最終フォールバック。日本株では優先ソースにしない。
+    if last_price is None:
+        try:
+            fi = tk.fast_info
+            lp = fi.get("last_price") if fi else None
+            pc = fi.get("previous_close") if fi else None
             if lp is not None:
                 last_price = float(lp)
             if pc is not None:
                 prev_close = float(pc)
-    except Exception:
-        pass
-
-    if last_price is None:
-        try:
-            hist = tk.history(period="5d", interval="1m", auto_adjust=False)
-            if not hist.empty:
-                last_price = float(hist["Close"].dropna().iloc[-1])
         except Exception:
             pass
 
-    if prev_close is None:
-        try:
-            daily = tk.history(period="5d", interval="1d", auto_adjust=False)
-            closes = daily["Close"].dropna().tolist() if not daily.empty else []
-            if len(closes) >= 2:
-                prev_close = float(closes[-2])
-            elif len(closes) == 1:
-                prev_close = float(closes[-1])
-        except Exception:
-            pass
+    if prev_close is None and last_price is not None:
+        prev_close = last_price
 
-    name = None
-    try:
-        info = tk.info
-        name = info.get("shortName") or info.get("longName")
-    except Exception:
-        pass
-
+    name = fetch_company_name(tk, symbol)
     return symbol, name, last_price, prev_close
 
 
@@ -105,15 +145,6 @@ def access_ok() -> bool:
     if not SHARE_KEY:
         return True
     return request.cookies.get(COOKIE_NAME) == SHARE_KEY or request.args.get("key") == SHARE_KEY
-
-
-def protected(view):
-    @wraps(view)
-    def wrapped(*args, **kwargs):
-        if not access_ok():
-            abort(404)
-        return view(*args, **kwargs)
-    return wrapped
 
 
 @app.before_request
@@ -138,6 +169,15 @@ def remember_share_link(response):
             samesite="Lax",
         )
     return response
+
+
+@app.template_filter("jst")
+def format_jst(value):
+    if not value:
+        return "未取得"
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(TOKYO).strftime("%Y-%m-%d %H:%M")
 
 
 @app.route("/")
@@ -207,7 +247,8 @@ def refresh_quotes():
             if last_price is None:
                 raise RuntimeError("価格を取得できませんでした")
             h.ticker = symbol
-            h.company_name = name or h.company_name
+            if name:
+                h.company_name = name
             h.last_price = last_price
             h.prev_close = prev_close
             h.updated_at = now
