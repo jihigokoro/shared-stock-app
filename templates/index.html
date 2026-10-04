@@ -1,0 +1,125 @@
+{% extends 'base.html' %}
+{% block content %}
+<div id="pull-indicator">↓ 下に引っ張って更新</div>
+<header class="topbar">
+  <div>
+    <h1>Shared Stocks</h1>
+  </div>
+</header>
+
+<section class="summary">
+  <div><span>合計評価額</span><strong>¥{{ '{:,.0f}'.format(total_value) }}</strong></div>
+  <div><span>合計損益</span><strong class="{{ 'plus' if total_pl >= 0 else 'minus' }}">{{ '+' if total_pl >= 0 else '' }}¥{{ '{:,.0f}'.format(total_pl) }} ({{ '{:+.2f}'.format(total_pl_pct) }}%)</strong></div>
+  <div><span>今日の前日比</span><strong class="{{ 'plus' if day_pl >= 0 else 'minus' }}">{{ '+' if day_pl >= 0 else '' }}¥{{ '{:,.0f}'.format(day_pl) }}</strong></div>
+</section>
+
+<section class="card">
+  <h2>保有株を追加 / 更新</h2>
+  <form method="post" action="{{ url_for('add_holding') }}" class="grid-form">
+    <input name="ticker" placeholder="銘柄コード 例: 285A / 7203" required>
+    <input name="shares" type="number" step="0.0001" placeholder="株数" required>
+    <input name="avg_price" type="number" step="0.01" placeholder="取得単価" required>
+    <button>保存</button>
+  </form>
+</section>
+
+<div class="refresh-row">
+  <button id="refresh-btn">株価を更新</button>
+  <span id="refresh-status" class="muted">
+    {% if latest_update %}最終更新 {{ latest_update.strftime('%Y-%m-%d %H:%M') }}{% else %}起動時に自動更新{% endif %}
+  </span>
+</div>
+
+<section class="card">
+  <h2>保有株</h2>
+  {% if holdings %}
+    {% for h in holdings %}
+      {% set value = (h.last_price or 0) * h.shares %}
+      {% set cost = h.avg_price * h.shares %}
+      {% set pl = value - cost %}
+      {% set plpct = (pl / cost * 100) if cost else 0 %}
+      {% set day = ((h.last_price or 0) - (h.prev_close or h.last_price or 0)) * h.shares %}
+      <article class="holding">
+        <div class="row">
+          <div>
+            <strong>{{ h.company_name or h.ticker }}</strong>
+            <div class="muted">{{ h.ticker }} / {{ '%g'|format(h.shares) }}株</div>
+          </div>
+          <div class="price">¥{{ '{:,.0f}'.format(h.last_price or 0) }}</div>
+        </div>
+        <div class="metrics">
+          <div><span>取得単価</span><b>¥{{ '{:,.0f}'.format(h.avg_price) }}</b></div>
+          <div><span>評価額</span><b>¥{{ '{:,.0f}'.format(value) }}</b></div>
+          <div><span>損益</span><b class="{{ 'plus' if pl >= 0 else 'minus' }}">{{ '+' if pl >= 0 else '' }}¥{{ '{:,.0f}'.format(pl) }} / {{ '{:+.2f}'.format(plpct) }}%</b></div>
+          <div><span>前日比</span><b class="{{ 'plus' if day >= 0 else 'minus' }}">{{ '+' if day >= 0 else '' }}¥{{ '{:,.0f}'.format(day) }}</b></div>
+        </div>
+        <div class="footer-row">
+          <small class="muted">更新: {{ h.updated_at.strftime('%Y-%m-%d %H:%M') if h.updated_at else '未取得' }}</small>
+          <button class="danger" onclick="deleteHolding({{ h.id }})">削除</button>
+        </div>
+      </article>
+    {% endfor %}
+  {% else %}
+    <div class="muted">まだ登録されていません</div>
+  {% endif %}
+</section>
+{% endblock %}
+
+{% block script %}
+<script>
+let refreshing = false;
+async function refreshQuotes() {
+  if (refreshing) return;
+  refreshing = true;
+  const btn = document.getElementById('refresh-btn');
+  const status = document.getElementById('refresh-status');
+  btn.disabled = true;
+  status.textContent = '株価取得中…';
+  try {
+    const r = await fetch('/api/refresh', {method:'POST'});
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.error || '更新失敗');
+    status.textContent = d.errors && d.errors.length ? '一部取得失敗。前回価格を表示' : '更新しました';
+    setTimeout(() => location.reload(), 500);
+  } catch(e) {
+    status.textContent = '更新に失敗しました';
+    btn.disabled = false;
+    refreshing = false;
+  }
+}
+
+async function deleteHolding(id){
+  if(!confirm('削除しますか？')) return;
+  await fetch(`/holding/${id}/delete`, {method:'POST'});
+  location.reload();
+}
+
+document.getElementById('refresh-btn').addEventListener('click', refreshQuotes);
+window.addEventListener('load', () => {
+  // ページ再読み込みで起動時更新が無限ループしないよう、
+  // このタブでは最初の1回だけ自動取得する。
+  if (sessionStorage.getItem('startupQuoteRefreshDone') !== '1') {
+    sessionStorage.setItem('startupQuoteRefreshDone', '1');
+    setTimeout(refreshQuotes, 350);
+  }
+});
+
+let startY = 0, pulled = false;
+window.addEventListener('touchstart', e => {
+  if(window.scrollY === 0) startY = e.touches[0].clientY;
+}, {passive:true});
+window.addEventListener('touchmove', e => {
+  if(window.scrollY === 0 && e.touches[0].clientY - startY > 80){
+    pulled = true;
+    document.getElementById('pull-indicator').classList.add('show');
+  }
+}, {passive:true});
+window.addEventListener('touchend', () => {
+  document.getElementById('pull-indicator').classList.remove('show');
+  if(pulled){
+    pulled = false;
+    refreshQuotes();
+  }
+});
+</script>
+{% endblock %}
