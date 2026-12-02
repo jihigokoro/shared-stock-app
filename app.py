@@ -150,7 +150,7 @@ def access_ok() -> bool:
 @app.before_request
 def protect_app():
     # Health check is intentionally public for hosting providers.
-    if request.endpoint in {"health", "static", "manifest", "sw"}:
+    if request.endpoint in {"health", "database_health", "static", "manifest", "sw"}:
         return None
     if not access_ok():
         abort(404)
@@ -262,6 +262,21 @@ def refresh_quotes():
 @app.route("/health")
 def health():
     return jsonify({"ok": True})
+
+
+@app.route("/health/db")
+def database_health():
+    # Read-only availability check; never return holdings or credentials.
+    try:
+        if db.engine.dialect.name != "postgresql":
+            return jsonify({"ok": False}), 503
+        db.session.execute(db.select(Holding.id).limit(1)).first()
+        return jsonify({"ok": True})
+    except Exception:
+        app.logger.warning("Database health check failed", exc_info=False)
+        return jsonify({"ok": False}), 503
+    finally:
+        db.session.remove()
 
 
 @app.route("/manifest.webmanifest")
